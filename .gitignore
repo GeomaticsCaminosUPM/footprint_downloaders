@@ -1,0 +1,25 @@
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+.pytest_cache/
+.ruff_cache/
+*.osm.pbf
+.ipynb_checkpoints/
+examples/output/
+site/
+docs/_build/
+
+# Local tools, caches and OS files
+.claude/
+.DS_Store
+.env
+.mypy_cache/
+build/
+.coverage
+htmlcov/
+*.log
+
+# Temporary executed notebook copies
+examples/_*.ipynb
