@@ -27,7 +27,7 @@ jobs:
           python-version: "3.12"
       # nbsphinx renders the notebook's markdown cells with pandoc.
       - run: sudo apt-get update && sudo apt-get install -y pandoc
-      - run: uv sync --group docs
+      - run: uv sync --group docs --no-sources
       # Keep Sphinx's doctree cache out of the published site.
       - run: uv run --no-sync sphinx-build -b html -d "$RUNNER_TEMP/doctrees" docs site
       - run: touch site/.nojekyll
