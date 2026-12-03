@@ -1,7 +1,7 @@
 footprint_downloaders
 =====================
 
-**Fast building-footprint downloads (Overture, OSM, Microsoft) with ranked
+**Fast building-footprint downloads (Overture, OSM, GBA, Microsoft...) with ranked
 gap filling for any area of interest.**
 
 ``footprint_downloaders`` downloads building footprints for an AOI from

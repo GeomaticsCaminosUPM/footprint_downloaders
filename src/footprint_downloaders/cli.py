@@ -26,11 +26,12 @@ def main(argv=None) -> None:
         help="Sources in priority order (default: all, by quality)",
     )
     p.add_argument("--user-footprints", help="Vector file ranking above all sources")
-    p.add_argument("--vantor", help="Vantor footprints file (vantor_height column)")
+    p.add_argument("--vantor", help="Vantor footprints file you own")
     p.add_argument(
         "--fill-gaps", choices=["auto", "true", "false"], default="auto",
         help="Add lower-ranked footprints in free areas (default: auto)",
     )
+    p.add_argument("--attributes", action="store_true", help="Also write the raw per-source attribute columns")
     p.add_argument("--clip", action="store_true", help="Clip footprints to the AOI")
     p.add_argument("--cache-dir")
     a = p.parse_args(argv)
@@ -41,6 +42,7 @@ def main(argv=None) -> None:
         a.user_footprints,
         vantor=a.vantor,
         fill_gaps={"auto": "auto", "true": True, "false": False}[a.fill_gaps],
+        attributes=a.attributes,
         clip=a.clip,
         cache_dir=a.cache_dir,
     )

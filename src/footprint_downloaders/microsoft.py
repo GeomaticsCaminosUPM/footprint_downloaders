@@ -56,7 +56,7 @@ def _quadkeys(bounds: tuple, aoi: BaseGeometry, level: int = _LEVEL) -> set[str]
 
 
 class MicrosoftSource(Source):
-    """Microsoft ML building footprints (global coverage, no tags besides height)."""
+    """Microsoft ML building footprints (global coverage)."""
 
     name = "microsoft"
     quality = 40

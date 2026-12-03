@@ -9,10 +9,10 @@ from .schema import empty, standardize
 
 
 class VantorSource(Source):
-    """Vantor footprints/heights. Data must be provided by the user.
+    """Vantor footprints. Data must be provided by the user.
 
-    Call :meth:`set_data` (or pass ``vantor=`` to ``download_footprints``). The
-    height column may be ``vantor_height`` or ``height`` (metres).
+    Call :meth:`set_data` (or pass ``vantor=`` to ``download_footprints``). Attribute columns are
+    only returned with ``attributes=True`` (a plain ``height`` column is read as ``vantor_height``).
     """
 
     name = "vantor"

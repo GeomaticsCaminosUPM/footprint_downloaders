@@ -9,9 +9,7 @@ implement ``fetch`` and register it::
 
         def fetch(self, aoi, *, cache_dir=None, workers=4, verbose=False):
             gdf = ...  # polygons in EPSG:4326
-            gdf["cadaster_height"] = ...      # optional, metres
-            gdf["cadaster_n_floors"] = ...    # optional
-            gdf["cadaster_year"] = ...        # optional, construction year
+            gdf["cadaster_year"] = ...        # optional attribute columns are cadaster_<quantity>
             return standardize(gdf, self.name)
 
         # optional: parks / roads / plots without buildings; worse sources cannot add
@@ -46,9 +44,8 @@ _CADASTERS: list[tuple[object, "CadasterSource"]] = []
 class CadasterSource(Source):
     """Base class of cadaster implementations.
 
-    ``fetch`` must return the standard schema (``id, source, geometry``) and
-    may add ``cadaster_height``, ``cadaster_n_floors`` and ``cadaster_year``
-    (or the first-construction / last-modification variants).
+    ``fetch`` must return the standard schema (``id, geometrySource, geometry``) and may add
+    ``cadaster_<quantity>`` attribute columns (returned with ``attributes=True``).
     """
 
     #: Optional ``(minx, miny, maxx, maxy)`` in EPSG:4326 for coverage tests.

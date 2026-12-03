@@ -1,7 +1,8 @@
 """Common output schema shared by all sources.
 
-Every layer has ``id, geometry_source, geometry`` plus optional per-source value columns
-(``<source>_height``, ``<source>_n_floors``, ``cadaster_year``, ...).
+Every layer has ``id, geometrySource, geometry``. Sources may also bring raw attribute columns
+(``<source>_height``, ``<source>_nFloors``, ``cadaster_year``, ...); they are only returned when
+``download_footprints(..., attributes=True)`` is used (other packages need them).
 """
 
 from __future__ import annotations
@@ -12,94 +13,76 @@ import geopandas as gpd
 import numpy as np
 import pandas as pd
 
-BASE_COLUMNS = ["id", "geometry_source", "geometry"]
+BASE_COLUMNS = ["id", "geometrySource", "geometry"]
 
-#: Height/n_floors source columns, best quality first. The ``overture_*`` and
-#: ``osm_*`` columns are an assumption: ranked between survey data and GBA.
-HEIGHT_PRIORITY = [
+#: Raw attribute columns a source (or your layer) may carry. Only returned with ``attributes=True``.
+ATTRIBUTE_COLUMNS = [
     "photo_height",
     "cadaster_height",
     "vantor_height",
-    "cadaster_n_floors",
+    "cadaster_nFloors",
     "survey_height",
-    "survey_n_floors",
+    "survey_nFloors",
     "overture_height",
-    "overture_n_floors",
+    "overture_nFloors",
     "osm_height",
-    "osm_n_floors",
+    "osm_nFloors",
     "gba_height",
     "microsoft_height",
-]
-
-#: Other value columns a source may provide.
-EXTRA_VALUE_COLUMNS = [
     "cadaster_year",
-    "cadaster_first_construction_year",
-    "cadaster_last_modification_year",
+    "cadaster_firstConstructionYear",
+    "cadaster_lastModificationYear",
     "survey_year",
-    "survey_first_construction_year",
-    "survey_last_modification_year",
+    "survey_firstConstructionYear",
+    "survey_lastModificationYear",
 ]
 
-KNOWN_VALUE_COLUMNS = HEIGHT_PRIORITY + EXTRA_VALUE_COLUMNS
+KNOWN_VALUE_COLUMNS = ATTRIBUTE_COLUMNS
 
 #: Legacy/alternative column names mapped to the normalized ones.
 LEGACY_RENAMES = {
     "drone_height": "photo_height",
     "pointcloud_height": "photo_height",
     "lidar_height": "photo_height",
-    "cadastre_height": "cadaster_height",
-    "cadastre_n_floors": "cadaster_n_floors",
-    "cadastre_year": "cadaster_year",
-    "cadastre_first_construction_year": "cadaster_first_construction_year",
-    "cadastre_last_modification_year": "cadaster_last_modification_year",
-    "catastro_height": "cadaster_height",
-    "cadaster_height": "cadaster_height",
-    "cadastral_height": "cadaster_height",
-    "catastro_n_floors": "cadaster_n_floors",
-    "cadaster_n_floors": "cadaster_n_floors",
-    "cadastral_n_floors": "cadaster_n_floors",
-    "catastro_year": "cadaster_year",
-    "cadaster_year": "cadaster_year",
-    "cadastral_year": "cadaster_year",
     "field_height": "survey_height",
-    "field_n_floors": "survey_n_floors",
+    "field_n_floors": "survey_nFloors",
+    "field_nFloors": "survey_nFloors",
+    "geometry_source": "geometrySource",
 }
-
-_AMBIGUOUS = ("height", "num_floors", "n_floors", "floors")
+for _alias in ("cadastre", "catastro", "cadastral"):
+    LEGACY_RENAMES[f"{_alias}_height"] = "cadaster_height"
+    LEGACY_RENAMES[f"{_alias}_n_floors"] = "cadaster_nFloors"
+    LEGACY_RENAMES[f"{_alias}_nFloors"] = "cadaster_nFloors"
+    LEGACY_RENAMES[f"{_alias}_year"] = "cadaster_year"
+    LEGACY_RENAMES[f"{_alias}_first_construction_year"] = "cadaster_firstConstructionYear"
+    LEGACY_RENAMES[f"{_alias}_last_modification_year"] = "cadaster_lastModificationYear"
+for _src in ("cadaster", "survey", "overture", "osm"):
+    LEGACY_RENAMES[f"{_src}_n_floors"] = f"{_src}_nFloors"
+for _src in ("cadaster", "survey"):
+    LEGACY_RENAMES[f"{_src}_first_construction_year"] = f"{_src}_firstConstructionYear"
+    LEGACY_RENAMES[f"{_src}_last_modification_year"] = f"{_src}_lastModificationYear"
 
 
 def normalize_value_columns(
     gdf: gpd.GeoDataFrame, column_map: dict[str, str] | None = None
 ) -> gpd.GeoDataFrame:
-    """Rename legacy height/year columns of user data to the normalized names.
+    """Rename legacy column names of user data to the normalized names.
 
     Args:
         gdf: User footprints.
         column_map: Extra ``{old_name: new_name}`` renames, applied first.
 
     Returns:
-        A copy with renamed columns. Every rename emits a warning so the user
-        knows. Ambiguous names (``height``, ``num_floors``...) are NOT renamed
-        (their origin is unknown); a warning asks for ``column_map``.
+        A copy with renamed columns. Every rename emits a warning so the user knows.
+        Other columns are kept as they are.
     """
     renames = {**LEGACY_RENAMES, **(column_map or {})}
-    todo = {
-        o: n for o, n in renames.items() if o in gdf.columns and o != n
-    }
+    todo = {o: n for o, n in renames.items() if o in gdf.columns and o != n}
     for old, new in todo.items():
         warnings.warn(f"Renaming column {old!r} to {new!r}.", stacklevel=3)
     out = gdf.rename(columns=todo)
     if out.columns.duplicated().any():  # e.g. drone_height and photo_height both present
         out = out.loc[:, ~out.columns.duplicated()]
-    amb = [c for c in _AMBIGUOUS if c in out.columns]
-    if amb:
-        warnings.warn(
-            f"Columns {amb} have an unknown origin and are ignored for height "
-            f"selection. Pass column_map={{'{amb[0]}': 'survey_height'}} (or another of "
-            f"{HEIGHT_PRIORITY}) to use them.",
-            stacklevel=3,
-        )
     return out
 
 
@@ -124,23 +107,23 @@ def standardize(
 
     Args:
         gdf: Raw layer. Value columns must already carry normalized names.
-        source: Source name written to ``geometry_source`` (``overture``, ``osm``, ``user_survey``...).
+        source: Source name written to ``geometrySource`` (``overture``, ``osm``, ``user_survey``...).
         keep_extra: Keep unknown columns too (used for user layers).
-        keep_source: Keep the values already in ``geometry_source`` (or the legacy ``source``) of the layer;
+        keep_source: Keep the values already in ``geometrySource`` (or the legacy ``geometry_source`` / ``source``) of the layer;
             ``source`` only fills the blank ones. Used for user layers.
     """
     gdf = gdf.copy()
     if keep_source:
         given = None
-        for col in ("geometry_source", "source"):  # ``source`` is only a legacy input name
+        for col in ("geometrySource", "geometry_source", "source"):  # ``source`` is only a legacy input name
             if col in gdf:
                 s = gdf[col].astype("object")
                 s = s.where(s.notna() & (s.astype(str).str.strip() != ""))
                 given = s if given is None else given.fillna(s)
-        gdf["geometry_source"] = source if given is None else given.fillna(source)
-        gdf = gdf.drop(columns=["source"], errors="ignore")
+        gdf["geometrySource"] = source if given is None else given.fillna(source)
+        gdf = gdf.drop(columns=["source", "geometry_source"], errors="ignore")
     else:
-        gdf["geometry_source"] = source
+        gdf["geometrySource"] = source
     if "id" not in gdf:
         gdf["id"] = [f"{source}/{i}" for i in range(len(gdf))]
     gdf["id"] = gdf["id"].astype(str)
@@ -156,16 +139,16 @@ def standardize(
         other = [
             c for c in gdf.columns if c not in BASE_COLUMNS and c not in vals
         ]
-        cols = ["id", "geometry_source"] + vals + other + ["geometry"]
+        cols = ["id", "geometrySource"] + vals + other + ["geometry"]
     else:
-        cols = ["id", "geometry_source"] + vals + ["geometry"]
+        cols = ["id", "geometrySource"] + vals + ["geometry"]
     return gdf[cols].reset_index(drop=True)
 
 
 def value_columns(gdf: gpd.GeoDataFrame) -> list[str]:
-    """Known per-source value columns present in ``gdf``."""
+    """Known per-source attribute columns present in ``gdf``."""
     return [c for c in KNOWN_VALUE_COLUMNS if c in gdf.columns]
 
 
 def empty() -> gpd.GeoDataFrame:
-    return gpd.GeoDataFrame({"id": [], "geometry_source": []}, geometry=[], crs=4326)
+    return gpd.GeoDataFrame({"id": [], "geometrySource": []}, geometry=[], crs=4326)

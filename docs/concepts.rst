@@ -11,14 +11,23 @@ Sources and ranking
    * - Source
      - Rank
      - How it is read
-   * - ``overture``
+   * - ``cadaster``
      - 1 (best)
+     - plug-in point: register your country's cadaster (none ships yet)
+   * - ``overture``
+     - 2
      - DuckDB over Overture's GeoParquet on S3 with bbox pushdown (a per-release file index is built once and cached)
    * - ``osm``
-     - 2
-     - Smallest `Geofabrik <https://download.geofabrik.de>`_ PBF covering the AOI, downloaded once and read locally with GDAL (no Overpass)
-   * - ``microsoft``
      - 3
+     - Smallest `Geofabrik <https://download.geofabrik.de>`_ PBF covering the AOI, downloaded once and read locally with GDAL (no Overpass)
+   * - ``vantor``
+     - 4
+     - only when you pass ``vantor=`` (your own file)
+   * - ``gba``
+     - 5
+     - GlobalBuildingAtlas LoD1 polygons (CC BY-NC 4.0), only the tiles touching the AOI
+   * - ``microsoft``
+     - 6
      - Microsoft Global ML Building Footprints, only the quadkey files touching the AOI
 
 Usage
@@ -34,7 +43,7 @@ Usage
 
 ``aoi`` can be a shapely geometry (EPSG:4326), a GeoDataFrame (any CRS), a
 ``(minx, miny, maxx, maxy)`` bbox or a vector file path. The result is a
-GeoDataFrame in EPSG:4326 with ``id, geometry_source``, per-source height columns and ``geometry``; ``gdf.attrs["source_counts"]`` tells how many
+GeoDataFrame in EPSG:4326 with ``id``, ``geometrySource`` and ``geometry``. ``gdf.attrs["source_counts"]`` tells how many
 came from each source.
 
 Command line:
@@ -57,24 +66,74 @@ coverage) a warning is issued and the others are still used.
 Non-building areas of better sources
 ------------------------------------
 
-A better source can also say that there is *no* building somewhere. Overture
-and OSM expose the land they map as parks, grass, pitches, playgrounds,
-parking lots, plazas, cemeteries, water, wetland, runways, and road and rail
-corridors (centrelines buffered by class; tunnels skipped). A footprint of a
-**worse** source (for example Microsoft or GBA) is dropped when more than
-``exclusion_overlap`` (default 50%) of its area lies in such land mapped by any
-**better** source; it is only added when no better source suggests there is
-nothing there. Residential, commercial or industrial land use is not an
-exclusion, a source never vetoes its own or better footprints, and user or
-cadaster footprints keep the top priority. Disable it with
-``use_exclusions=False``. A source that implements
-:meth:`~footprint_downloaders.Source.exclusion_areas` (optional; the cadaster
-plug-in too) takes part automatically; failures only produce a warning.
+A better source can also say that there is *no* building somewhere. These areas veto footprints of **worse**
+sources: a footprint is dropped when more than ``exclusion_overlap`` (default 50%) of its area lies inside them,
+so a building that only touches a road corridor or borders a park is kept. A source never vetoes its own or better
+footprints, and your own or cadaster footprints keep the top priority. Disable it with ``use_exclusions=False``.
+A failing source only produces a warning.
+
+:func:`~footprint_downloaders.exclusion_areas` returns the areas typed (``exclusionType``, ``exclusionSource``,
+polygons):
+
+.. list-table::
+   :header-rows: 1
+   :widths: 22 38 40
+
+   * - ``exclusionType``
+     - What it is
+     - Detection
+   * - ``water``
+     - sea, lakes, rivers, canals, pools, fountains
+     - polygons. Waterway lines buffered (river 12 m, canal 10 m, stream 3 m)
+   * - ``wetland``, ``beach``, ``rock``
+     - wetland and mangrove, sand and beach, bare rock
+     - polygons
+   * - ``park``, ``green``, ``playground``
+     - parks and gardens, grass and meadows, playgrounds
+     - polygons
+   * - ``sports``
+     - pitches, tracks, golf courses
+     - polygons
+   * - ``parking``
+     - parking lots (not parking buildings)
+     - polygons
+   * - ``cemetery``, ``farmland``, ``plaza``, ``quarry``
+     - cemeteries, farmland and orchards, plazas, quarries and landfills
+     - polygons
+   * - ``airfield``
+     - runways, taxiways, aprons, helipads
+     - polygons. Runway (45 m) and taxiway (20 m) lines
+   * - ``road``
+     - motorway to service roads
+     - centrelines buffered to a corridor
+   * - ``railway``
+     - rail, light rail, tram
+     - centrelines buffered to 7 m (light rail 6 m, tram 4.5 m)
+
+Road corridors use the mapped ``width`` when it is a number, else ``lanes * 3 m`` when that is wider than the class
+default, else the class default (motorway 12 m, primary 9 m, secondary 8 m, tertiary 7 m, residential 6 m,
+service 3.5 m). Never more than 24 m. Footways, paths, cycleways, tracks and tunnels are not excluded, and
+residential, commercial or industrial land use is not an exclusion (buildings stand there).
+
+The tag-to-type mapping is data, in :data:`footprint_downloaders.exclusions.OSM_EXCLUSION_TYPES` and
+:data:`~footprint_downloaders.exclusions.OVERTURE_EXCLUSION_TYPES`. Extend it, or switch a default off with
+``None``, per source:
+
+.. code-block:: python
+
+    gdf = download_footprints(aoi, exclusion_types={
+        "osm": {"landuse=military": "military", "leisure=park": None},
+        "overture": {"land_use=residential": None},
+    })
+
+Keys are ``"key=value"`` (``"key=*"`` any value). A custom source implements
+:meth:`~footprint_downloaders.Source.exclusion_layer` (typed) or
+:meth:`~footprint_downloaders.Source.exclusion_areas` (a plain polygon, typed ``other``).
 
 Being polite to servers
 -----------------------
 
-- Overture: one DuckDB query on a few files; the file index is cached per release.
+- Overture: one DuckDB query on a few files. The file index is cached per release.
 - OSM: one PBF download per extract (cached in ``~/.cache/footprint_downloaders``), no API calls.
 - Microsoft: at most ``workers`` (default 4) concurrent downloads, cached.
 - Pass ``cache_dir=`` to choose the cache location.
@@ -89,40 +148,58 @@ implement ``fetch(aoi, ...)`` and call
 Benchmark
 ---------
 
-On Mata Redonda (San José, Costa Rica; own dataset of 911 footprints):
-Overture 819, OSM 737, Microsoft 515; merged 855 (Overture 819 +
+On Mata Redonda (San José, Costa Rica, own dataset of 911 footprints):
+Overture 819, OSM 737, Microsoft 515. Merged 855 (Overture 819 +
 Microsoft 36).
 
-Priority, user data and heights
--------------------------------
+Priority and your own footprints
+--------------------------------
 
-Order: user footprints, ``cadaster`` (plug-in, none implemented), ``overture``,
-``osm``, ``vantor`` (only if you pass ``vantor=``), ``gba`` (GlobalBuildingAtlas,
-CC BY-NC 4.0), ``microsoft``.
+**Priority, best first:** your footprints, then the sources in the order of ``sources=[...]``. The default order is
+``DEFAULT_ORDER``: ``cadaster``, ``overture``, ``osm``, ``vantor`` (only with ``vantor=``), ``gba``, ``microsoft``.
+Pass your own list to change it or to leave sources out:
 
-::
+.. code-block:: python
 
-    gdf = download_footprints(aoi, user_footprints="mine.gpkg", fill_gaps="auto")
-    gdf = download_footprints(aoi, vantor="vantor.gpkg")   # adds vantor_height
+    gdf = download_footprints(aoi, sources=["osm", "overture"])        # OSM first, then Overture
+    gdf = download_footprints(aoi, sources=["overture", "microsoft"])  # skip OSM and GBA
+
+**Your own footprints** (``user_footprints=``, a path or GeoDataFrame) rank first and are used **on their own by
+default**: nothing is downloaded. To complete them with downloaded data, name the sources and choose ``fill_gaps``:
+
+.. code-block:: python
+
+    gdf = download_footprints(aoi, user_footprints="mine.gpkg")                       # only yours
+    gdf = download_footprints(aoi, ["overture", "osm"], "mine.gpkg")                  # fill suspected gaps
+    gdf = download_footprints(aoi, ["overture", "osm"], "mine.gpkg", fill_gaps=True)  # fill every free spot
+    gdf = download_footprints(aoi, vantor="vantor.gpkg")                              # a Vantor file you own
+
+.. list-table::
+   :header-rows: 1
+   :widths: 18 38 44
+
+   * - ``fill_gaps``
+     - Without your footprints
+     - With your footprints and ``sources``
+   * - ``"auto"`` (default)
+     - like ``True``
+     - adds downloaded footprints only in 250 m cells where the sources show clearly more buildings than your layer
+   * - ``True``
+     - adds lower-ranked footprints wherever they do not overlap
+     - adds downloaded footprints wherever they do not overlap yours
+   * - ``False``
+     - only the best source
+     - only your layer
 
 - The result never contains overlapping polygons.
-- A lower-ranked footprint matching a better one (IoU > 0.5) donates its height
-  columns (``gba_height``, ``microsoft_height``, ...) to it instead of being added.
-- ``fill_gaps=True`` adds lower-ranked footprints wherever free; ``False`` only
-  completes heights; ``"auto"`` (default) behaves like ``True`` without user data
-  and, with user data, only adds footprints in 250 m grid cells where downloaded
-  sources have clearly more buildings than the user layer.
-- ``geometry_source`` of your own footprints is the values of your ``geometry_source`` (or ``source``) column when it has one, else ``user_survey`` (``user_source=`` renames it); a layer passed as ``vantor=`` is ``vantor``.
-- Output columns: ``id, geometry_source``, the per-source value columns present
-  (``photo_height, cadaster_height, vantor_height, cadaster_n_floors,
-  survey_height, survey_n_floors, overture_height, overture_n_floors, osm_height,
-  osm_n_floors, gba_height,
-  microsoft_height, cadaster_year``, ...), other user columns, ``geometry``.
-  ``footprint_downloaders.HEIGHT_PRIORITY`` lists the height columns best first
-  (the ``overture_*``/``osm_*`` columns sit between ``survey_n_floors`` and ``gba_height``).
-- User columns with legacy names (``drone_height`` -> ``photo_height``,
-  ``catastro_*`` -> ``cadaster_*``) are renamed with a warning; ambiguous ones
-  (``height``, ``num_floors``) are not, pass ``user_column_map={"height": "survey_height"}``.
+- **Ids:** your ``id`` column (or ``id_column=`` / ``user_id_column=``) is kept as strings. Blanks become
+  ``user/<row>`` and repeats get a ``_2``, ``_3`` suffix. Downloaded footprints get ``<source>/<number>``.
+- ``geometrySource`` of your own footprints is the values of your ``geometrySource`` (or ``source``) column when it
+  has one, else ``user_survey`` (``user_source=`` renames it). A layer passed as ``vantor=`` is ``vantor``.
+- Your other columns pass through unchanged. Old names are renamed with a warning (``cadastre_*`` to
+  ``cadaster_*``, ``geometry_source`` to ``geometrySource``). ``user_column_map={"old": "new"}`` renames any other.
+- ``attributes=True`` also returns the raw per-source attribute columns (``<source>_<quantity>``) that the other
+  packages of the project read. The default result has only ``id``, ``geometrySource``, your columns and ``geometry``.
 
 Implementing a cadaster
 -----------------------
@@ -136,7 +213,7 @@ Implementing a cadaster
         name = "cadaster_es"
         bounds = (-19, 27, 5, 44.5)
         def fetch(self, aoi, *, cache_dir=None, workers=4, verbose=False):
-            gdf = ...  # polygons; optional cadaster_height / cadaster_n_floors / cadaster_year
+            gdf = ...  # polygons; optional cadaster_* attribute columns
             return standardize(gdf, self.name)
 
     register_cadaster("ES", SpainCadaster())

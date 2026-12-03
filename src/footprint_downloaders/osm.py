@@ -9,6 +9,7 @@ from pathlib import Path
 
 import geopandas as gpd
 import numpy as np
+import pandas as pd
 import pyogrio
 import requests
 import shapely
@@ -84,13 +85,35 @@ def _download(url: str, dest: Path) -> Path:
     return dest
 
 
-_LEISURE = ("park", "pitch", "garden", "playground", "golf_course", "track", "common", "dog_park",
-            "recreation_ground", "nature_reserve")  # fmt: skip
-_LANDUSE = ("grass", "recreation_ground", "cemetery", "village_green", "meadow", "flowerbed",
-            "basin", "reservoir", "greenfield", "orchard", "vineyard", "farmland")  # fmt: skip
-_AMENITY = ("parking", "grave_yard", "parking_space", "fountain")
-_NATURAL = ("water", "wetland", "bay", "beach", "sand", "bare_rock", "grassland", "scrub")
 _TUNNEL = re.compile(r'"tunnel"=>"(?!no")')
+_TAG = re.compile(r'"([^"]+)"=>"([^"]*)"')
+_POLY_COLUMNS = ("aeroway", "amenity", "landuse", "leisure", "man_made", "natural")  # columns of the OSM layer
+
+
+def _tags(other: str, keys=("width", "lanes", "aeroway", "tunnel")) -> dict:
+    """The wanted ``key=>value`` pairs of an ``other_tags`` string."""
+    return {k: v for k, v in _TAG.findall(other or "") if k in keys}
+
+
+def _tag_values(df, key: str):
+    """Values of OSM tag ``key``: the layer column when GDAL has one, else read from ``other_tags``."""
+    if key in df.columns:
+        return df[key]
+    return df["other_tags"].fillna("").str.extract(rf'"{re.escape(key)}"=>"([^"]*)"')[0]
+
+
+def classify_polygons(g, table: dict, keys=None) -> pd.Series:
+    """Exclusion type of every row of an OSM ``multipolygons`` frame (``None`` when no tag matches).
+
+    The first key of ``table`` that gives a type wins. Tags without a GDAL column are read from ``other_tags``.
+    """
+    keys = keys or list(dict.fromkeys(k.split("=", 1)[0] for k in table))
+    typ = pd.Series([None] * len(g), index=g.index, dtype="object")
+    for key in keys:
+        vals = _tag_values(g, key)
+        mapped = vals.map(lambda v, key=key: excl.resolve_type(table, key, v) if isinstance(v, str) else None)
+        typ = typ.fillna(mapped)
+    return typ
 
 
 class OSMSource(Source):
@@ -132,47 +155,72 @@ class OSMSource(Source):
             if len(g):
                 g["id"] = "osm/" + g["osm_id"].fillna(g["osm_way_id"]).astype(str)
                 g["osm_height"] = _tag(g["other_tags"], "height")
-                g["osm_n_floors"] = _tag(g["other_tags"], "building:levels")
+                g["osm_nFloors"] = _tag(g["other_tags"], "building:levels")
                 parts.append(g)
         if not parts:
             return empty()
         gdf = gpd.GeoDataFrame(
-            __import__("pandas").concat(parts, ignore_index=True), crs=4326
+            pd.concat(parts, ignore_index=True), crs=4326
         )
         gdf = gdf.drop_duplicates("id")
         return standardize(gdf, self.name)
 
-    def exclusion_areas(self, aoi, *, cache_dir=None, workers: int = 4, verbose: bool = False):
-        """Parks, pitches, grass, parking lots, water, wetland and roads/rail.
+    def exclusion_layer(self, aoi, *, cache_dir=None, workers: int = 4, verbose: bool = False, types=None):
+        """Typed non-building areas: parks, pitches, parking, cemeteries, water, wetland, runways, roads...
 
-        Non-building polygons (leisure, landuse, amenity, natural tags) and highway/railway
-        lines buffered by class (tunnels skipped), read locally from the cached PBF.
+        Polygons are classified with :data:`footprint_downloaders.exclusions.OSM_EXCLUSION_TYPES`
+        (``types`` extends it); highway, railway, waterway and runway/taxiway lines are buffered to a
+        corridor (tunnels skipped, see :mod:`footprint_downloaders.exclusions`). Read locally from the
+        cached PBF; the result is cached per AOI.
+
+        Returns:
+            GeoDataFrame ``exclusionType, exclusionSource, geometry`` (one row per type).
         """
         cache = Path(cache_dir) if cache_dir else _DEFAULT_CACHE
-        path = excl.cache_path(cache, "osm", aoi)
+        path = excl.cache_path(cache, "osm", aoi, excl.types_key(types))
         hit = excl.load_cached(path)
         if hit is not False:
             return hit
-        q = lambda names: ", ".join(f"'{n}'" for n in names)  # noqa: E731
-        where = (f"building IS NULL AND (leisure IN ({q(_LEISURE)}) OR landuse IN ({q(_LANDUSE)})"
-                 f" OR amenity IN ({q(_AMENITY)}) OR \"natural\" IN ({q(_NATURAL)}))")
-        polys = []
+        table = excl.merged_types(excl.OSM_EXCLUSION_TYPES, types)
+        keys = list(dict.fromkeys(k.split("=", 1)[0] for k in table))
+        items: dict[str, list] = {}
         for _ext_id, pbf in self._pbfs(aoi, cache, verbose):
+            cols = [c for c in _POLY_COLUMNS if c in keys] + ["other_tags", "osm_id"]
+            has = " OR ".join(f"{k} IS NOT NULL" if k in _POLY_COLUMNS else f"other_tags LIKE '%\"{k}\"=>%'"
+                              for k in keys)
             g = pyogrio.read_dataframe(pbf, layer="multipolygons", bbox=tuple(aoi.bounds),
-                                       where=where, columns=["osm_id"])
-            polys += list(g.geometry.values)
+                                       where=f"building IS NULL AND ({has})", columns=cols)
+            if len(g):
+                typ = classify_polygons(g, table, keys)
+                for t, grp in g.groupby(typ):
+                    items.setdefault(t, []).extend(grp.geometry.values)
             ln = pyogrio.read_dataframe(
                 pbf, layer="lines", bbox=tuple(aoi.bounds),
-                where="highway IS NOT NULL OR railway IS NOT NULL",
-                columns=["highway", "railway", "other_tags"])
+                where=("highway IS NOT NULL OR railway IS NOT NULL OR waterway IS NOT NULL"
+                       " OR other_tags LIKE '%\"aeroway\"=>%'"),
+                columns=["highway", "railway", "waterway", "other_tags"])
             if len(ln):
-                tags = ln["other_tags"].fillna("")
-                ln = ln[~tags.str.contains(_TUNNEL)]
-                cls = ln["highway"].fillna(ln["railway"])
-                polys += excl.buffer_lines(ln.geometry, cls.tolist())
-        geom = excl.union(polys, clip=aoi.buffer(0.002))
-        excl.save_cached(path, geom)
-        return geom
+                ln = ln[~ln["other_tags"].fillna("").str.contains(_TUNNEL)]
+                tags = [_tags(t) for t in ln["other_tags"]]
+                aero = pd.Series([t.get("aeroway") for t in tags], index=ln.index)
+                for typ_name, col, widths, cap in (
+                    ("road", ln["highway"], excl.ROAD_WIDTH_M, excl.MAX_WIDTH_M),
+                    ("railway", ln["railway"], excl.RAIL_WIDTH_M, excl.MAX_WIDTH_M),
+                    ("water", ln["waterway"], excl.WATERWAY_WIDTH_M, excl.MAX_WIDTH_M),
+                    ("airfield", aero, excl.AIRFIELD_WIDTH_M, excl.MAX_AIRFIELD_WIDTH_M),
+                ):
+                    w = excl.class_widths(col.fillna("").tolist(), widths)
+                    if (w > 0).any():
+                        items.setdefault(typ_name, []).extend(
+                            excl.buffer_lines(ln.geometry, w, tags=tags, cap=cap))
+        layer = excl.typed_layer(items, self.name, clip=aoi.buffer(0.002))
+        excl.save_cached(path, layer)
+        return layer
+
+    def exclusion_areas(self, aoi, *, cache_dir=None, workers: int = 4, verbose: bool = False, types=None):
+        """Union of :meth:`exclusion_layer` (what the merge uses to veto worse footprints)."""
+        return excl.union_of_layer(
+            self.exclusion_layer(aoi, cache_dir=cache_dir, workers=workers, verbose=verbose, types=types))
 
 
 register_source(OSMSource())

@@ -1,4 +1,4 @@
-"""GlobalBuildingAtlas LoD1 polygons with heights (5x5 degree GeoParquet tiles).
+"""GlobalBuildingAtlas LoD1 polygons (5x5 degree GeoParquet tiles).
 
 Tiles are read through DuckDB with an AOI bbox filter and the clipped result is
 cached per tile and bbox, so each AOI hits the server at most once. The tile
@@ -49,7 +49,7 @@ def tiles_for_bounds(minx: float, miny: float, maxx: float, maxy: float) -> list
 
 
 class GBASource(Source):
-    """GlobalBuildingAtlas LoD1 buildings (polygon + ``gba_height``)."""
+    """GlobalBuildingAtlas LoD1 buildings."""
 
     name = "gba"
     quality = 50

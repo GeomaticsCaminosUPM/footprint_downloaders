@@ -7,10 +7,11 @@ import shapely
 
 from footprint_downloaders import (
     CadasterSource,
-    HEIGHT_PRIORITY,
+    ATTRIBUTE_COLUMNS,
     download_footprints,
     register_cadaster,
 )
+from footprint_downloaders.base import Source, register_source
 from footprint_downloaders.cadaster import _CADASTERS
 from footprint_downloaders.gba import tile_name, tiles_for_bounds
 from footprint_downloaders.merge import merge_ranked, remove_overlaps, suspected_missing_mask
@@ -41,16 +42,16 @@ def test_remove_overlaps_internal():
     assert out.geometry.iloc[0].equals(g.geometry.iloc[0])  # the survivor is never cropped
 
 
-def test_merge_never_overlaps_and_transfers_heights():
+def test_merge_never_overlaps_and_transfers_attributes():
     ov = _gdf([(0, 0, 1, 1)], "overture", overture_height=[np.nan])
     gba = _gdf([(0.02, 0, 1.02, 1), (3, 3, 4, 4)], "gba", gba_height=[12.0, 7.0])
     out = merge_ranked([ov, gba])
     _assert_disjoint(out)
     assert len(out) == 2
-    assert out.loc[out.geometry_source == "overture", "gba_height"].iloc[0] == 12.0
+    assert out.loc[out.geometrySource == "overture", "gba_height"].iloc[0] == 12.0
 
 
-def test_no_fill_only_completes_heights():
+def test_no_fill_only_completes_attributes():
     ov = _gdf([(0, 0, 1, 1)], "overture")
     gba = _gdf([(0, 0, 1, 1), (3, 3, 4, 4)], "gba", gba_height=[9.0, 7.0])
     out = merge_ranked([ov, gba], fill=False)
@@ -66,13 +67,14 @@ def test_suspected_missing_mask_only_dense_cells():
     assert mask[:10].all() and not mask[10]
 
 
-def test_normalize_renames_and_warns():
-    g = gpd.GeoDataFrame({"drone_height": [3.0], "height": [5.0]}, geometry=[shapely.box(0, 0, 1, 1)], crs=4326)
-    with pytest.warns(UserWarning) as w:
+def test_normalize_renames_legacy_names_and_warns():
+    g = gpd.GeoDataFrame({"drone_height": [3.0], "catastro_n_floors": [2], "geometry_source": ["x"], "mine": [1]},
+                         geometry=[shapely.box(0, 0, 1, 1)], crs=4326)
+    with pytest.warns(UserWarning):
         out = normalize_value_columns(g)
-    assert "photo_height" in out and "drone_height" not in out
-    assert any("height" in str(x.message) and "unknown origin" in str(x.message) for x in w)
-    assert "photo_height" in HEIGHT_PRIORITY
+    assert {"photo_height", "cadaster_nFloors", "geometrySource", "mine"} <= set(out.columns)
+    assert "drone_height" not in out
+    assert "photo_height" in ATTRIBUTE_COLUMNS and "cadaster_nFloors" in ATTRIBUTE_COLUMNS
 
 
 def test_download_with_user_and_fake_cadaster():
@@ -88,11 +90,12 @@ def test_download_with_user_and_fake_cadaster():
     try:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
-            out = download_footprints((0, 0, 1, 1), ["cadaster"], user, fill_gaps=True, verbose=False, min_area_m2=0)
+            out = download_footprints((0, 0, 1, 1), ["cadaster"], user, fill_gaps=True, verbose=False, min_area_m2=0,
+                                      attributes=True)
     finally:
         _CADASTERS.clear()
-    assert set(out.geometry_source) == {"user_survey", "cadaster_fake"}
-    assert "photo_height" in out and "cadaster_height" in out
+    assert set(out.geometrySource) == {"user_survey", "cadaster_fake"}
+    assert "photo_height" in out and "cadaster_height" in out  # attribute columns of user layer and sources
     _assert_disjoint(out)
 
 
@@ -111,8 +114,8 @@ def test_user_layer_without_source_is_user_survey():
     from footprint_downloaders import load_user_footprints
 
     out = load_user_footprints(_user(survey_height=[3.0, 4.0]))
-    assert out.geometry_source.tolist() == ["user_survey"] * 2 and "source" not in out
-    assert load_user_footprints(_user(survey_height=[3.0, 4.0]), user_source="field").geometry_source.tolist() == ["field"] * 2
+    assert out.geometrySource.tolist() == ["user_survey"] * 2 and "source" not in out
+    assert load_user_footprints(_user(survey_height=[3.0, 4.0]), user_source="field").geometrySource.tolist() == ["field"] * 2
     assert out.id.tolist() == ["u0", "u1"]  # ids unaffected
 
 
@@ -120,14 +123,51 @@ def test_user_layer_with_source_column_keeps_it_and_fills_blanks():
     from footprint_downloaders import load_user_footprints
 
     out = load_user_footprints(_user(source=["vantor", None], survey_height=[3.0, 4.0]))
-    assert out.geometry_source.tolist() == ["vantor", "user_survey"] and "source" not in out
-    out = load_user_footprints(_user(geometry_source=["osm", ""], source=["x", "y"]))
-    assert out.geometry_source.tolist() == ["osm", "y"]
+    assert out.geometrySource.tolist() == ["vantor", "user_survey"] and "source" not in out
+    out = load_user_footprints(_user(geometrySource=["osm", ""], source=["x", "y"]))
+    assert out.geometrySource.tolist() == ["osm", "y"]
 
 
 def test_vantor_layer_is_vantor_and_user_ranks_first():
     user = _user(survey_height=[3.0, 4.0])
     vantor = gpd.GeoDataFrame({"height": [9.0]}, geometry=[shapely.box(0.5, 0.5, 0.51, 0.51)], crs=4326)
     out = download_footprints((0, 0, 1, 1), ["vantor"], user, vantor=vantor, fill_gaps=True, verbose=False, min_area_m2=0)
-    assert out.geometry_source.tolist() == ["user_survey", "user_survey", "vantor"]
+    assert out.geometrySource.tolist() == ["user_survey", "user_survey", "vantor"]
     assert out.attrs["source_counts"] == {"user_survey": 2, "vantor": 1}
+
+
+# -- attributes opt-in and user-only default --------------------------------------------------------
+class _Raw(Source):
+    def __init__(self, name, quality, boxes, **cols):
+        self.name, self.quality, self.default = name, quality, False
+        self._boxes, self._cols, self.calls = boxes, cols, 0
+
+    def fetch(self, aoi, *, cache_dir=None, workers=4, verbose=False):
+        self.calls += 1
+        return _gdf(self._boxes, self.name, **self._cols)
+
+
+def test_attribute_columns_only_with_attributes_true():
+    register_source(_Raw("raw_a", 90, [(0, 0, 1, 1)], overture_height=[10.0]))
+    register_source(_Raw("raw_b", 80, [(0.01, 0, 1.01, 1), (3, 3, 4, 4)], gba_height=[12.0, 7.0]))
+    box = (-1, -1, 10, 10)
+    plain = download_footprints(box, ["raw_a", "raw_b"], verbose=False, min_area_m2=0, use_exclusions=False)
+    assert list(plain.columns) == ["id", "geometrySource", "geometry"]
+    rich = download_footprints(box, ["raw_a", "raw_b"], verbose=False, min_area_m2=0, use_exclusions=False,
+                               attributes=True)
+    assert {"overture_height", "gba_height"} <= set(rich.columns)
+    assert rich.loc[rich.geometrySource == "raw_a", "gba_height"].iloc[0] == 12.0  # donated by the worse match
+    assert len(plain) == len(rich) == 2
+
+
+def test_user_footprints_are_used_alone_unless_sources_are_given():
+    src = _Raw("raw_c", 90, [(5, 5, 6, 6)])
+    register_source(src)
+    user = _user(survey_height=[3.0, 4.0])
+    only = download_footprints((0, 0, 10, 10), None, user, verbose=False, min_area_m2=0)
+    assert src.calls == 0 and only.geometrySource.unique().tolist() == ["user_survey"]
+    assert "survey_height" in only  # your own columns pass through unchanged
+    done = download_footprints((0, 0, 10, 10), ["raw_c"], user, fill_gaps=True, verbose=False, min_area_m2=0)
+    assert src.calls == 1 and set(done.geometrySource) == {"user_survey", "raw_c"}
+    kept = download_footprints((0, 0, 10, 10), ["raw_c"], user, fill_gaps=False, verbose=False, min_area_m2=0)
+    assert set(kept.geometrySource) == {"user_survey"}

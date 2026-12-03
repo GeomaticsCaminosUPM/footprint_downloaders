@@ -94,17 +94,6 @@ def _query(con, release, cache, theme, type_, select, where, bounds):
     return (rel.to_arrow_table() if hasattr(rel, "to_arrow_table") else rel.arrow()).to_pandas()
 
 
-#: Overture classes mapped as non-building land (the "residential"/"commercial" land use
-#: is deliberately NOT here: buildings stand in those).
-_LAND_USE = (
-    "park", "grass", "pitch", "playground", "recreation_ground", "garden", "pedestrian",
-    "cemetery", "golf_course", "parking", "dog_park", "track", "village_green", "plaza",
-)  # fmt: skip
-_LAND = ("grass", "grassland", "wetland", "mangrove", "marsh", "swamp", "sand", "beach",
-         "bare_rock", "rock", "reef", "glacier")  # fmt: skip
-_INFRA = ("parking", "runway", "taxiway", "apron", "helipad")
-
-
 class OvertureSource(Source):
     """Overture Maps buildings (best quality; merges OSM, Microsoft, Google, LiDAR...).
 
@@ -140,7 +129,7 @@ class OvertureSource(Source):
         if not files:
             return empty()
         query = f"""
-            SELECT id, height AS overture_height, num_floors AS overture_n_floors, ST_AsWKB(geometry) AS wkb
+            SELECT id, height AS overture_height, num_floors AS overture_nFloors, ST_AsWKB(geometry) AS wkb
             FROM read_parquet({files!r})
             WHERE bbox.xmin <= {maxx} AND bbox.xmax >= {minx}
               AND bbox.ymin <= {maxy} AND bbox.ymax >= {miny}
@@ -158,47 +147,61 @@ class OvertureSource(Source):
         gdf["id"] = "overture/" + gdf["id"].astype(str)
         return standardize(gdf, self.name)
 
-    def exclusion_areas(self, aoi, *, cache_dir=None, workers: int = 4, verbose: bool = False):
-        """Parks, grass, pitches, parking, plazas, water, wetland, runways, roads and rail.
+    def exclusion_layer(self, aoi, *, cache_dir=None, workers: int = 4, verbose: bool = False, types=None):
+        """Typed non-building areas: parks, grass, pitches, parking, plazas, water, wetland, runways, roads, rail.
 
-        Read from the Overture ``base`` (land_use, land, water, infrastructure) and
-        ``transportation`` (segments, buffered by class; tunnels skipped) themes with the
-        same bbox pushdown as the buildings. The result is cached per AOI.
+        Read from the Overture ``base`` (land_use, land, water, infrastructure) and ``transportation``
+        (segments, buffered to a corridor by class; tunnels skipped) themes with the same bbox pushdown
+        as the buildings. Classes are mapped with
+        :data:`footprint_downloaders.exclusions.OVERTURE_EXCLUSION_TYPES` (``types`` extends it).
+        The result is cached per AOI.
+
+        Returns:
+            GeoDataFrame ``exclusionType, exclusionSource, geometry`` (one row per type).
         """
         cache = Path(cache_dir) if cache_dir else _CACHE
         release = self.release or latest_release()
-        path = excl.cache_path(cache, f"overture_{release}", aoi)
+        path = excl.cache_path(cache, f"overture_{release}", aoi, excl.types_key(types))
         hit = excl.load_cached(path)
         if hit is not False:
             return hit
+        table = excl.merged_types(excl.OVERTURE_EXCLUSION_TYPES, types)
         con = _connect(workers)
-        polys, bounds = [], aoi.bounds
-        quote = lambda names: ", ".join(f"'{n}'" for n in names)  # noqa: E731
+        items: dict[str, list] = {}
+        bounds = aoi.bounds
         poly = "ST_GeometryType(geometry) IN ('POLYGON','MULTIPOLYGON')"
         try:
-            for theme, type_, where in (
-                ("base", "land_use", f"class IN ({quote(_LAND_USE)})"),
-                ("base", "land", f"class IN ({quote(_LAND)})"),
-                ("base", "water", "class IS DISTINCT FROM 'swimming_pool'"),
-                ("base", "infrastructure", f"class IN ({quote(_INFRA)})"),
-            ):
-                df = _query(con, release, cache, theme, type_, "ST_AsWKB(geometry) AS wkb",
-                            f"{where} AND {poly}", bounds)
-                if df is not None and len(df):
-                    polys += list(shapely.from_wkb(df["wkb"].map(bytes).values))
+            for type_ in ("land_use", "land", "water", "infrastructure"):
+                df = _query(con, release, cache, "base", type_,
+                            "coalesce(class, 'unknown') AS cls, ST_AsWKB(geometry) AS wkb", poly, bounds)
+                if df is None or df.empty:
+                    continue
+                typ = df["cls"].map(lambda c, type_=type_: excl.resolve_type(table, type_, c))
+                geoms = shapely.from_wkb(df["wkb"].map(bytes).values)
+                for t in typ.dropna().unique():
+                    items.setdefault(t, []).extend(geoms[(typ == t).to_numpy()])
             tunnel = "coalesce(CAST(road_flags AS VARCHAR) LIKE '%is_tunnel%', false)"  # no lambda: works on every DuckDB
-            df = _query(con, release, cache, "transportation", "segment",
-                        "class, ST_AsWKB(geometry) AS wkb",
-                        f"subtype IN ('road','rail') AND class IS DISTINCT FROM 'subway' AND NOT {tunnel}",
-                        bounds)
+            seg = _query(con, release, cache, "transportation", "segment",
+                         "subtype, coalesce(class, 'unknown') AS cls, ST_AsWKB(geometry) AS wkb",
+                         f"subtype IN ('road','rail') AND class IS DISTINCT FROM 'subway' AND NOT {tunnel}",
+                         bounds)
         finally:
             con.close()
-        if df is not None and len(df):
-            lines = gpd.GeoSeries(shapely.from_wkb(df["wkb"].map(bytes).values), crs=4326)
-            polys += excl.buffer_lines(lines, df["class"].tolist())
-        geom = excl.union(polys, clip=aoi.buffer(0.002))
-        excl.save_cached(path, geom)
-        return geom
+        if seg is not None and len(seg):
+            lines = gpd.GeoSeries(shapely.from_wkb(seg["wkb"].map(bytes).values), crs=4326)
+            for sub, typ_name, widths in (("road", "road", excl.ROAD_WIDTH_M), ("rail", "railway", excl.RAIL_WIDTH_M)):
+                sel = (seg["subtype"] == sub).to_numpy()
+                w = excl.class_widths(seg.loc[sel, "cls"].tolist(), widths)
+                if (w > 0).any():
+                    items.setdefault(typ_name, []).extend(excl.buffer_lines(lines[sel], w))
+        layer = excl.typed_layer(items, self.name, clip=aoi.buffer(0.002))
+        excl.save_cached(path, layer)
+        return layer
+
+    def exclusion_areas(self, aoi, *, cache_dir=None, workers: int = 4, verbose: bool = False, types=None):
+        """Union of :meth:`exclusion_layer` (what the merge uses to veto worse footprints)."""
+        return excl.union_of_layer(
+            self.exclusion_layer(aoi, cache_dir=cache_dir, workers=workers, verbose=verbose, types=types))
 
 
 register_source(OvertureSource())

@@ -17,7 +17,7 @@ def test_lower_ranked_only_fills_gaps():
     best = _gdf([(0, 0, 1, 1)], "overture")
     other = _gdf([(0.05, 0.05, 1.05, 1.05), (2, 2, 3, 3)], "osm")
     out = merge_ranked([best, other])
-    assert out.geometry_source.tolist() == ["overture", "osm"]
+    assert out.geometrySource.tolist() == ["overture", "osm"]
     assert len(out) == 2
 
 

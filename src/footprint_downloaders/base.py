@@ -29,6 +29,27 @@ class Source(ABC):
     ) -> gpd.GeoDataFrame:
         """Download footprints intersecting ``aoi`` (EPSG:4326), standard schema."""
 
+    def exclusion_layer(
+        self,
+        aoi: BaseGeometry,
+        *,
+        cache_dir=None,
+        workers: int = 4,
+        verbose: bool = False,
+    ) -> gpd.GeoDataFrame | None:
+        """Typed areas this source maps as NOT being a building (optional).
+
+        Return a GeoDataFrame with ``exclusionType``, ``exclusionSource`` and polygon ``geometry``
+        (EPSG:4326), or ``None`` (default: it wraps :meth:`exclusion_areas`, typed ``"other"``).
+        Sources with a ``types`` argument also accept the user's ``exclusion_types`` for them.
+        """
+        geom = self.exclusion_areas(aoi, cache_dir=cache_dir, workers=workers, verbose=verbose)
+        if geom is None or geom.is_empty:
+            return None
+        from .exclusions import typed_layer
+
+        return typed_layer({"other": [geom]}, self.name)
+
     def exclusion_areas(
         self,
         aoi: BaseGeometry,
@@ -39,9 +60,10 @@ class Source(ABC):
     ) -> BaseGeometry | None:
         """Areas this source maps as NOT being a building (optional).
 
-        Return a (multi)polygon in EPSG:4326 of parks, parking lots, roads, water, ...
-        or ``None`` (default). Footprints from worse sources that fall mostly inside
-        these areas are dropped by :func:`footprint_downloaders.merge.merge_ranked`.
+        Return a (multi)polygon in EPSG:4326 of parks, parking lots, roads, water, ... or ``None``
+        (default). Footprints from worse sources that fall mostly inside these areas are dropped by
+        :func:`footprint_downloaders.merge.merge_ranked`. Implement either this or
+        :meth:`exclusion_layer` (the typed version).
         """
         return None
 

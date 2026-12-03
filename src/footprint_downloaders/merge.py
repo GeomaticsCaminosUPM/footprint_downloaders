@@ -1,4 +1,4 @@
-"""Merge ranked footprint sets: no overlaps, gap filling and height transfer."""
+"""Merge ranked footprint sets: no overlaps, gap filling and attribute transfer."""
 
 from __future__ import annotations
 
@@ -75,11 +75,11 @@ def drop_covered(
 def transfer_values(
     accepted: gpd.GeoDataFrame, cand: gpd.GeoDataFrame, iou: float = 0.5
 ) -> gpd.GeoDataFrame:
-    """Copy value columns (heights...) of matching candidates onto accepted rows.
+    """Copy attribute columns of matching candidates onto accepted rows.
 
     A candidate matches an accepted footprint when their IoU exceeds ``iou``.
     Only missing (NaN) values of the accepted footprint are filled, and new
-    columns are created when needed. Geometry and ``geometry_source`` are untouched.
+    columns are created when needed. Geometry and ``geometrySource`` are untouched.
     """
     cols = value_columns(cand)
     if accepted.empty or cand.empty or not cols:
@@ -121,7 +121,7 @@ def merge_ranked(
 ) -> gpd.GeoDataFrame:
     """Combine ``parts`` (best first) into a layer with NO overlapping polygons.
 
-    Lower ranked layers (1) donate their height columns to overlapping accepted
+    Lower ranked layers (1) donate their attribute columns to overlapping accepted
     footprints (IoU > 0.5), (2) add footprints only where they do not overlap
     accepted ones (an overlapping worse footprint is deleted whole, never cropped), and (3) are restricted
     to ``add_mask(candidates) -> bool array`` if given, or to nothing if
