@@ -38,6 +38,7 @@ See :doc:`installation`, :doc:`concepts`, :doc:`examples` and
 
    installation
    concepts
+   naming
    api/index
    examples
    citation

@@ -79,7 +79,7 @@ def transfer_values(
 
     A candidate matches an accepted footprint when their IoU exceeds ``iou``.
     Only missing (NaN) values of the accepted footprint are filled, and new
-    columns are created when needed. Geometry and ``source`` are untouched.
+    columns are created when needed. Geometry and ``geometry_source`` are untouched.
     """
     cols = value_columns(cand)
     if accepted.empty or cand.empty or not cols:

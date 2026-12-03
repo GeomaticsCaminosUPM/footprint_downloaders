@@ -24,7 +24,7 @@ def test_worse_footprint_in_better_sources_parking_is_dropped():
     worse = _gdf([(0.1, 0.1, 0.4, 0.4), (3, 3, 4, 4)], "microsoft")
     parking = shapely.box(0, 0, 1, 1)
     out = merge_ranked([best, worse], blocked=[None, parking])
-    assert out.source.tolist() == ["overture", "microsoft"]
+    assert out.geometry_source.tolist() == ["overture", "microsoft"]
     assert out.geometry.iloc[1].bounds == (3, 3, 4, 4)
     # without the veto the footprint inside the parking lot is added
     assert len(merge_ranked([best, worse])) == 3
@@ -72,7 +72,7 @@ def test_download_footprints_applies_exclusions_and_survives_failures():
     box = (-1, -1, 200, 200)
     with pytest.warns(UserWarning, match="Exclusion areas of 'fake_bad' failed"):
         out = fd.download_footprints(box, sources=names, verbose=False, min_area_m2=0)
-    assert sorted(out.source) == ["fake_bad", "fake_good", "fake_worse"]
+    assert sorted(out.geometry_source) == ["fake_bad", "fake_good", "fake_worse"]
     assert (out.geometry.bounds.minx == 4).sum() == 1  # the (4,4,5,5) one only
     assert not any(b == (0.5, 0.5, 1, 1) for b in out.geometry.bounds.itertuples(index=False))
     off = fd.download_footprints(box, sources=names, use_exclusions=False, verbose=False, min_area_m2=0)

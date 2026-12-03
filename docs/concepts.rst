@@ -34,7 +34,7 @@ Usage
 
 ``aoi`` can be a shapely geometry (EPSG:4326), a GeoDataFrame (any CRS), a
 ``(minx, miny, maxx, maxy)`` bbox or a vector file path. The result is a
-GeoDataFrame in EPSG:4326 with ``id, source``, per-source height columns and ``geometry``; ``gdf.attrs["source_counts"]`` tells how many
+GeoDataFrame in EPSG:4326 with ``id, geometry_source``, per-source height columns and ``geometry``; ``gdf.attrs["source_counts"]`` tells how many
 came from each source.
 
 Command line:
@@ -112,7 +112,8 @@ CC BY-NC 4.0), ``microsoft``.
   completes heights; ``"auto"`` (default) behaves like ``True`` without user data
   and, with user data, only adds footprints in 250 m grid cells where downloaded
   sources have clearly more buildings than the user layer.
-- Output columns: ``id, source``, the per-source value columns present
+- ``geometry_source`` of your own footprints is the values of your ``geometry_source`` (or ``source``) column when it has one, else ``user_survey`` (``user_source=`` renames it); a layer passed as ``vantor=`` is ``vantor``.
+- Output columns: ``id, geometry_source``, the per-source value columns present
   (``photo_height, cadaster_height, vantor_height, cadaster_n_floors,
   survey_height, survey_n_floors, overture_height, overture_n_floors, osm_height,
   osm_n_floors, gba_height,
@@ -142,4 +143,10 @@ Implementing a cadaster
 
 Registered cadasters covering the AOI are used by the ``cadaster`` source, which
 ranks first.
+
+Naming conventions
+------------------
+
+Column names, prefixes (``survey_``, ``cadaster_``, ...), priority lists and ids are described on the
+:doc:`naming` page.
 

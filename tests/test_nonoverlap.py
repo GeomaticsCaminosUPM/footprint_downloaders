@@ -47,7 +47,7 @@ def test_merge_never_overlaps_and_transfers_heights():
     out = merge_ranked([ov, gba])
     _assert_disjoint(out)
     assert len(out) == 2
-    assert out.loc[out.source == "overture", "gba_height"].iloc[0] == 12.0
+    assert out.loc[out.geometry_source == "overture", "gba_height"].iloc[0] == 12.0
 
 
 def test_no_fill_only_completes_heights():
@@ -91,7 +91,7 @@ def test_download_with_user_and_fake_cadaster():
             out = download_footprints((0, 0, 1, 1), ["cadaster"], user, fill_gaps=True, verbose=False, min_area_m2=0)
     finally:
         _CADASTERS.clear()
-    assert set(out.source) == {"user", "cadaster_fake"}
+    assert set(out.geometry_source) == {"user_survey", "cadaster_fake"}
     assert "photo_height" in out and "cadaster_height" in out
     _assert_disjoint(out)
 
@@ -99,3 +99,35 @@ def test_download_with_user_and_fake_cadaster():
 def test_gba_tiles():
     assert tile_name(-70, 20) == "w070_n20_w065_n15"
     assert tiles_for_bounds(-69.9, 18.4, -69.8, 18.5) == ["w070_n20_w065_n15"]
+
+
+def _user(**cols):
+    n = len(next(iter(cols.values()))) if cols else 2
+    boxes = [shapely.box(i * 0.01, 0, i * 0.01 + 0.005, 0.005) for i in range(n)]
+    return gpd.GeoDataFrame({"id": [f"u{i}" for i in range(n)], **cols}, geometry=boxes, crs=4326)
+
+
+def test_user_layer_without_source_is_user_survey():
+    from footprint_downloaders import load_user_footprints
+
+    out = load_user_footprints(_user(survey_height=[3.0, 4.0]))
+    assert out.geometry_source.tolist() == ["user_survey"] * 2 and "source" not in out
+    assert load_user_footprints(_user(survey_height=[3.0, 4.0]), user_source="field").geometry_source.tolist() == ["field"] * 2
+    assert out.id.tolist() == ["u0", "u1"]  # ids unaffected
+
+
+def test_user_layer_with_source_column_keeps_it_and_fills_blanks():
+    from footprint_downloaders import load_user_footprints
+
+    out = load_user_footprints(_user(source=["vantor", None], survey_height=[3.0, 4.0]))
+    assert out.geometry_source.tolist() == ["vantor", "user_survey"] and "source" not in out
+    out = load_user_footprints(_user(geometry_source=["osm", ""], source=["x", "y"]))
+    assert out.geometry_source.tolist() == ["osm", "y"]
+
+
+def test_vantor_layer_is_vantor_and_user_ranks_first():
+    user = _user(survey_height=[3.0, 4.0])
+    vantor = gpd.GeoDataFrame({"height": [9.0]}, geometry=[shapely.box(0.5, 0.5, 0.51, 0.51)], crs=4326)
+    out = download_footprints((0, 0, 1, 1), ["vantor"], user, vantor=vantor, fill_gaps=True, verbose=False, min_area_m2=0)
+    assert out.geometry_source.tolist() == ["user_survey", "user_survey", "vantor"]
+    assert out.attrs["source_counts"] == {"user_survey": 2, "vantor": 1}

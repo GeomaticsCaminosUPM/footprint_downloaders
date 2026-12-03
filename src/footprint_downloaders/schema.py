@@ -1,6 +1,6 @@
 """Common output schema shared by all sources.
 
-Every layer has ``id, source, geometry`` plus optional per-source value columns
+Every layer has ``id, geometry_source, geometry`` plus optional per-source value columns
 (``<source>_height``, ``<source>_n_floors``, ``cadaster_year``, ...).
 """
 
@@ -12,7 +12,7 @@ import geopandas as gpd
 import numpy as np
 import pandas as pd
 
-BASE_COLUMNS = ["id", "source", "geometry"]
+BASE_COLUMNS = ["id", "geometry_source", "geometry"]
 
 #: Height/n_floors source columns, best quality first. The ``overture_*`` and
 #: ``osm_*`` columns are an assumption: ranked between survey data and GBA.
@@ -36,6 +36,9 @@ EXTRA_VALUE_COLUMNS = [
     "cadaster_year",
     "cadaster_first_construction_year",
     "cadaster_last_modification_year",
+    "survey_year",
+    "survey_first_construction_year",
+    "survey_last_modification_year",
 ]
 
 KNOWN_VALUE_COLUMNS = HEIGHT_PRIORITY + EXTRA_VALUE_COLUMNS
@@ -100,18 +103,44 @@ def normalize_value_columns(
     return out
 
 
+def unique_ids(ids) -> pd.Series:
+    """Strings that are unique: the first occurrence of an id is kept, repeats get ``_2``, ``_3``, ...
+
+    Missing or blank ids are not handled here (see :func:`footprint_downloaders.load_user_footprints`).
+    """
+    s = pd.Series(list(ids), dtype="object").astype(str)
+    n = s.groupby(s).cumcount()
+    out = s.where(n == 0, s + "_" + (n + 1).astype(str))
+    while out.duplicated().any():  # a suffixed id collided with an existing one
+        n = out.groupby(out).cumcount()
+        out = out.where(n == 0, out + "_" + (n + 1).astype(str))
+    return out
+
+
 def standardize(
-    gdf: gpd.GeoDataFrame, source: str, keep_extra: bool = False
+    gdf: gpd.GeoDataFrame, source: str, keep_extra: bool = False, keep_source: bool = False
 ) -> gpd.GeoDataFrame:
     """Force the schema: polygons only, EPSG:4326, base + known value columns.
 
     Args:
         gdf: Raw layer. Value columns must already carry normalized names.
-        source: Source label written to ``source``.
+        source: Source name written to ``geometry_source`` (``overture``, ``osm``, ``user_survey``...).
         keep_extra: Keep unknown columns too (used for user layers).
+        keep_source: Keep the values already in ``geometry_source`` (or the legacy ``source``) of the layer;
+            ``source`` only fills the blank ones. Used for user layers.
     """
     gdf = gdf.copy()
-    gdf["source"] = source
+    if keep_source:
+        given = None
+        for col in ("geometry_source", "source"):  # ``source`` is only a legacy input name
+            if col in gdf:
+                s = gdf[col].astype("object")
+                s = s.where(s.notna() & (s.astype(str).str.strip() != ""))
+                given = s if given is None else given.fillna(s)
+        gdf["geometry_source"] = source if given is None else given.fillna(source)
+        gdf = gdf.drop(columns=["source"], errors="ignore")
+    else:
+        gdf["geometry_source"] = source
     if "id" not in gdf:
         gdf["id"] = [f"{source}/{i}" for i in range(len(gdf))]
     gdf["id"] = gdf["id"].astype(str)
@@ -127,9 +156,9 @@ def standardize(
         other = [
             c for c in gdf.columns if c not in BASE_COLUMNS and c not in vals
         ]
-        cols = ["id", "source"] + vals + other + ["geometry"]
+        cols = ["id", "geometry_source"] + vals + other + ["geometry"]
     else:
-        cols = ["id", "source"] + vals + ["geometry"]
+        cols = ["id", "geometry_source"] + vals + ["geometry"]
     return gdf[cols].reset_index(drop=True)
 
 
@@ -139,4 +168,4 @@ def value_columns(gdf: gpd.GeoDataFrame) -> list[str]:
 
 
 def empty() -> gpd.GeoDataFrame:
-    return gpd.GeoDataFrame({"id": [], "source": []}, geometry=[], crs=4326)
+    return gpd.GeoDataFrame({"id": [], "geometry_source": []}, geometry=[], crs=4326)

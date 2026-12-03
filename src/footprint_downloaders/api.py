@@ -6,37 +6,63 @@ import warnings
 from pathlib import Path
 
 import geopandas as gpd
+import pandas as pd
 import shapely
 
 from . import cadaster, gba, microsoft, osm, overture, vantor  # noqa: F401  (register sources)
 from ._aoi import parse_aoi
 from .base import get_source, list_sources
 from .merge import merge_ranked, remove_overlaps, suspected_missing_mask
-from .schema import empty, normalize_value_columns, standardize
+from .schema import empty, normalize_value_columns, standardize, unique_ids
 
 #: Priority order of the built-in sources (cadaster first).
 DEFAULT_ORDER = ["cadaster", "overture", "osm", "vantor", "gba", "microsoft"]
 
 
-def load_user_footprints(footprints, column_map: dict[str, str] | None = None):
+def load_user_footprints(
+    footprints,
+    column_map: dict[str, str] | None = None,
+    id_column: str = "id",
+    user_source: str = "user_survey",
+):
     """Read and normalize a user footprint layer.
+
+    Column names follow ``<source>_<quantity>``: ``survey_height`` / ``survey_n_floors`` come from a
+    field survey, ``cadaster_height`` / ``cadaster_n_floors`` / ``cadaster_year`` from the cadaster,
+    ``photo_height`` from photogrammetry or lidar, ``vantor_height`` from Vantor. Other columns are kept as
+    they are (so they can be used in your own height priority lists).
+
+    The building id is kept: the layer's ``id`` column (or the column named ``id_column``) becomes ``id``
+    as a string. Missing ids are filled with ``user/<row>`` and repeated ids get a ``_2``, ``_3`` suffix, so
+    ids are unique and your own ids stay recognisable.
 
     Args:
         footprints: Path or GeoDataFrame with polygons.
         column_map: Extra ``{old: new}`` column renames (see
             :func:`footprint_downloaders.schema.normalize_value_columns`).
+        id_column: Column holding your building id when it is not called ``id`` (an existing ``id``
+            column is then kept as ``id_original``).
+        user_source: Value of ``geometry_source`` for your footprints. A ``geometry_source`` column (or the
+            legacy name ``source``) in your layer is kept as it is; ``user_source`` only fills the blank
+            cells and the layers that have no such column.
 
     Returns:
-        GeoDataFrame in EPSG:4326 with ``id, source='user'``, normalized
+        GeoDataFrame in EPSG:4326 with ``id, geometry_source``, normalized
         height/year columns and all other user columns kept.
     """
     gdf = gpd.read_file(footprints) if not isinstance(footprints, gpd.GeoDataFrame) else footprints
     gdf = normalize_value_columns(gdf, column_map)
-    if "source" in gdf:
-        gdf = gdf.drop(columns="source")
-    if "id" not in gdf:
-        gdf = gdf.assign(id=[f"user/{i}" for i in range(len(gdf))])
-    return standardize(gdf, "user", keep_extra=True)
+    if id_column != "id":
+        if id_column not in gdf:
+            raise ValueError(f"id_column {id_column!r} not found; columns: {list(gdf.columns)}")
+        if "id" in gdf:
+            gdf = gdf.rename(columns={"id": "id_original"})
+        gdf = gdf.assign(id=gdf[id_column])
+    ids = gdf["id"] if "id" in gdf else pd.Series([None] * len(gdf), index=gdf.index)
+    blank = ids.isna() | ids.astype(str).str.strip().isin(["", "nan", "None", "<NA>"])
+    gdf = gdf.assign(id=[f"user/{i}" if b else str(v) for i, (v, b) in enumerate(zip(ids, blank))])
+    gdf["id"] = unique_ids(gdf["id"]).to_numpy()
+    return standardize(gdf, user_source, keep_extra=True, keep_source=True)
 
 
 def download_footprints(
@@ -47,6 +73,8 @@ def download_footprints(
     vantor=None,
     fill_gaps: bool | str = "auto",
     user_column_map: dict[str, str] | None = None,
+    user_id_column: str = "id",
+    user_source: str = "user_survey",
     clip: bool = False,
     min_area_m2: float = 1.0,
     overlap_threshold: float = 0.005,
@@ -78,6 +106,9 @@ def download_footprints(
             footprints in grid cells where downloaded sources show clearly more
             buildings than the user layer (suspected missing).
         user_column_map: Extra ``{old: new}`` renames for user columns.
+        user_id_column: Column of your layer holding the building id when it is not called ``id``.
+        user_source: ``geometry_source`` of your footprints when your layer has no ``geometry_source`` /
+            ``source`` column naming it (default ``"user_survey"``). A layer passed as ``vantor=`` is ``vantor``.
         clip: Clip footprints to the AOI instead of keeping those intersecting.
         min_area_m2: Drop footprints smaller than this (approximate, m2).
         overlap_threshold: Overlap fraction above which a lower-ranked
@@ -92,7 +123,7 @@ def download_footprints(
         verbose: Print per-source progress.
 
     Returns:
-        GeoDataFrame in EPSG:4326 with ``id, source``, the per-source value
+        GeoDataFrame in EPSG:4326 with ``id, geometry_source``, the per-source value
         columns present (``photo_height``, ``cadaster_height``,
         ``cadaster_n_floors``, ``cadaster_year``, ``survey_*``,
         ``overture_height``, ``osm_height``, ``vantor_height``, ``gba_height``,
@@ -107,7 +138,7 @@ def download_footprints(
         names = [sources] if isinstance(sources, str) else list(sources)
     user = None
     if user_footprints is not None:
-        user = load_user_footprints(user_footprints, user_column_map)
+        user = load_user_footprints(user_footprints, user_column_map, user_id_column, user_source)
         user = user[user.intersects(geom)]
         if verbose:
             print(f"[footprint_downloaders] user: {len(user)} footprints")
@@ -160,7 +191,8 @@ def download_footprints(
         gdf["geometry"] = gdf.geometry.intersection(geom)
         gdf = gdf[~gdf.is_empty]
     gdf = gdf.reset_index(drop=True)
-    gdf.attrs["source_counts"] = gdf["source"].value_counts().to_dict()
+    gdf["id"] = unique_ids(gdf["id"]).to_numpy()  # your ids stay; a clash with a downloaded id gets a suffix
+    gdf.attrs["source_counts"] = gdf["geometry_source"].value_counts().to_dict()
     return gdf
 
 
